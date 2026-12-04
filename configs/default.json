@@ -12,9 +12,10 @@
     "max_steps": 12
   },
   "training": {
-    "epochs": 20,
+    "epochs": 100,
     "batch_size": 32,
     "learning_rate": 0.001,
-    "minimum_validation_accuracy": 0.75
+    "minimum_validation_accuracy": 0.75,
+    "early_stopping_patience": 30
   }
 }

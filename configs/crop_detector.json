@@ -1,0 +1,23 @@
+{
+  "canvas_size": 128,
+  "trials_per_cell": 40,
+  "seeds": {
+    "train": 101,
+    "validation": 202,
+    "test": 303
+  },
+  "model": {
+    "architecture": "crop_blue_circle_detector",
+    "hidden_size": 64,
+    "grid_size": 4,
+    "max_steps": 1
+  },
+  "training": {
+    "epochs": 50,
+    "batch_size": 32,
+    "learning_rate": 0.001,
+    "early_stopping_patience": 15,
+    "positive_class_weight": null,
+    "blue_square_weight": 5.0
+  }
+}

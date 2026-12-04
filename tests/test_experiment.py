@@ -1,4 +1,5 @@
 import csv
+import json
 import random
 import tempfile
 import unittest
@@ -7,7 +8,16 @@ from pathlib import Path
 import torch
 
 from vizi.evaluation import _active_trial_row, _budget_accuracy
-from vizi.model import ActiveVisualSearch, RecurrentVisualSearch, extract_grid_crops
+from vizi.controls import random_look_cells
+from vizi.crop_detector import CropBlueCircleDetector
+from vizi.crop_labels import cell_blue_circle_labels, cell_loss_weights
+from vizi.evidence import _max_evidence_decision, _running_max_trace
+from vizi.model import (
+    ActiveVisualSearch,
+    RecurrentVisualSearch,
+    extract_grid_crops,
+    make_coarse_preview,
+)
 from vizi.stimuli import (
     CONDITIONS,
     GRID_SIZE,
@@ -17,6 +27,7 @@ from vizi.stimuli import (
     make_trial,
 )
 from vizi.stopping import Decision, apply_stopping_rule, choose_validation_threshold
+from vizi.training import _budget_accuracies, _mean_budget_accuracy
 
 
 class StimulusTests(unittest.TestCase):
@@ -145,13 +156,76 @@ class ActiveSearchTests(unittest.TestCase):
         self.assertTrue(torch.allclose(crops[0, 11, 1], torch.full((2, 2), 0.75)))
 
     def test_active_forward_returns_presence_and_cells(self):
-        model = ActiveVisualSearch(hidden_size=8, max_steps=3)
+        model = ActiveVisualSearch(hidden_size=8, max_steps=3, preview_size=16)
         model.eval()
         pixels = torch.rand(2, 3, 128, 128)
-        logits, cells = model(pixels)
+        logits, cells, location_logits = model(pixels)
         self.assertEqual(tuple(logits.shape), (2, 3))
         self.assertEqual(tuple(cells.shape), (2, 3))
+        self.assertEqual(tuple(location_logits.shape), (2, 3, 16))
         self.assertTrue(((cells >= 0) & (cells < 16)).all())
+
+    def test_coarse_preview_preserves_shape_but_blurs_local_structure(self):
+        pixels = torch.zeros(1, 3, 128, 128)
+        pixels[0, 0, 40:48, 40:48] = 1.0
+        preview = make_coarse_preview(pixels, preview_size=16)
+        self.assertEqual(tuple(preview.shape), tuple(pixels.shape))
+        self.assertLess(float(preview[0, 0, 44, 44]), 1.0)
+        self.assertGreater(float(preview[0, 0].sum()), 0.0)
+
+    def test_forward_with_cells_bypasses_location_policy(self):
+        model = ActiveVisualSearch(hidden_size=8, max_steps=3, preview_size=16)
+        model.eval()
+        pixels = torch.rand(1, 3, 128, 128)
+        cells = torch.tensor([[0, 5, 15]], dtype=torch.long)
+        logits, used = model.forward_with_cells(pixels, cells)
+        self.assertEqual(tuple(logits.shape), (1, 3))
+        self.assertEqual(used.tolist(), [[0, 5, 15]])
+
+    def test_random_look_cells_are_unique_within_trial(self):
+        generator = torch.Generator().manual_seed(0)
+        cells = random_look_cells(4, max_steps=8, cell_count=16, generator=generator)
+        self.assertEqual(tuple(cells.shape), (4, 8))
+        for row in cells:
+            self.assertEqual(len(set(row.tolist())), 8)
+
+    def test_cell_labels_mark_only_the_blue_circle_target(self):
+        image, record = make_trial("conjunction", 8, True, random.Random(3))
+        manifest_row = {
+            "target_present": record["target_present"],
+            "items_json": json.dumps(record["items"]),
+        }
+        labels = cell_blue_circle_labels(manifest_row)
+        self.assertEqual(sum(labels), 1)
+        target_cell = grid_cell_index(record["target_x"], record["target_y"])
+        self.assertEqual(labels[target_cell], 1)
+        self.assertEqual(image.size, (128, 128))
+        weights = cell_loss_weights(manifest_row, blue_square_weight=5.0)
+        for item in record["items"]:
+            cell = grid_cell_index(item["x"], item["y"])
+            if item["shape"] == "square" and item["color"] == "blue":
+                self.assertEqual(weights[cell], 5.0)
+
+    def test_max_evidence_finds_early_and_absents_only_after_full_tour(self):
+        found = _max_evidence_decision([0.1, 0.9, 0.2], threshold=0.8)
+        absent = _max_evidence_decision([0.1, 0.2, 0.3], threshold=0.8)
+        self.assertEqual(
+            (found["prediction"], found["step"], found["status"]),
+            (1, 2, "found_target_evidence"),
+        )
+        self.assertEqual(found["full_running_max_trace"], [0.1, 0.9, 0.9])
+        self.assertEqual(
+            (absent["prediction"], absent["step"], absent["status"]),
+            (0, 3, "searched_all_absent"),
+        )
+        self.assertEqual(_running_max_trace([0.2, 0.4, 0.3]), [0.2, 0.4, 0.4])
+
+    def test_crop_detector_forward_shapes(self):
+        model = CropBlueCircleDetector(hidden_size=8)
+        single = model(torch.rand(5, 3, 32, 32))
+        grid = model(torch.rand(2, 16, 3, 32, 32))
+        self.assertEqual(tuple(single.shape), (5,))
+        self.assertEqual(tuple(grid.shape), (2, 16))
 
     def test_recurrent_baseline_still_returns_step_logits(self):
         model = RecurrentVisualSearch(hidden_size=8, max_steps=3)
@@ -220,6 +294,17 @@ class ActiveSearchTests(unittest.TestCase):
         self.assertEqual(looked["miss_kind"], "looked_at_target")
         self.assertEqual(never["first_target_look"], "")
         self.assertEqual(looked["first_target_look"], 1)
+
+    def test_conjunction_budget_metric_ignores_feature_trials(self):
+        accuracies = _budget_accuracies(
+            [[0.9, 0.1], [0.1, 0.9], [0.9, 0.9]],
+            [1, 1, 0],
+            ["conjunction", "conjunction", "feature"],
+            "conjunction",
+        )
+        self.assertEqual(accuracies["k1"], 0.5)
+        self.assertEqual(accuracies["k2"], 0.5)
+        self.assertEqual(_mean_budget_accuracy(accuracies), 0.5)
 
 
 if __name__ == "__main__":

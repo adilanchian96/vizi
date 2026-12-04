@@ -11,8 +11,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import torch
 
+from .controls import random_look_cells
 from .data import ManifestDataset
-from .model import RecurrentVisualSearch, build_model
+from .model import load_trained_model
 from .stopping import apply_stopping_rule
 from .stimuli import CONDITIONS, SET_SIZES, grid_cell_index
 
@@ -38,28 +39,6 @@ ACTIVE_RESULT_FIELDS = BASELINE_RESULT_FIELDS + (
     "looked_at_target_before_decision",
     "miss_kind",
 )
-
-
-def _load_model(checkpoint_path):
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    architecture = checkpoint.get("architecture", "recurrent")
-    model_config = {
-        "architecture": architecture,
-        "hidden_size": checkpoint["hidden_size"],
-        "max_steps": checkpoint["max_steps"],
-    }
-    if architecture == "active_search":
-        model_config["grid_size"] = checkpoint.get("grid_size", 4)
-        model_config["gumbel_temperature"] = checkpoint.get("gumbel_temperature", 1.0)
-        model = build_model(model_config)
-    else:
-        model = RecurrentVisualSearch(
-            hidden_size=checkpoint["hidden_size"],
-            max_steps=checkpoint["max_steps"],
-        )
-    model.load_state_dict(checkpoint["state_dict"])
-    model.eval()
-    return model, float(checkpoint["threshold"]), architecture
 
 
 def _summary(rows):
@@ -223,17 +202,38 @@ def _active_trial_row(record, probabilities, cells, decision, canvas_size):
     }
 
 
-def evaluate_model(data_dir, checkpoint_path, output_dir, canvas_size=128):
+def evaluate_model(
+    data_dir,
+    checkpoint_path,
+    output_dir,
+    canvas_size=128,
+    look_policy="learned",
+    look_seed=0,
+):
+    if look_policy not in ("learned", "random"):
+        raise ValueError("look_policy must be 'learned' or 'random'")
     torch.set_num_threads(1)
     test_data = ManifestDataset(Path(data_dir) / "test" / "manifest.csv")
-    model, threshold, architecture = _load_model(checkpoint_path)
+    model, threshold, architecture = load_trained_model(checkpoint_path)
+    if look_policy == "random" and architecture != "active_search":
+        raise ValueError("Random look policy requires an active_search checkpoint")
+    look_generator = torch.Generator().manual_seed(look_seed)
     rows = []
     with torch.no_grad():
         for index, (pixels, label) in enumerate(test_data):
             record = test_data.records[index]
             truth = int(label.item())
             if architecture == "active_search":
-                logits, cells = model(pixels.unsqueeze(0))
+                if look_policy == "random":
+                    cells = random_look_cells(
+                        1, model.max_steps, model.cell_count, look_generator
+                    )
+                    logits, cells = model.forward_with_cells(
+                        pixels.unsqueeze(0), cells
+                    )
+                else:
+                    outputs = model(pixels.unsqueeze(0))
+                    logits, cells = outputs[0], outputs[1]
                 probabilities = torch.sigmoid(logits)[0].tolist()
                 look_cells = cells[0].tolist()
                 decision = apply_stopping_rule(probabilities, threshold)
@@ -286,6 +286,7 @@ def evaluate_model(data_dir, checkpoint_path, output_dir, canvas_size=128):
     summary = {
         "split": "test",
         "architecture": architecture,
+        "look_policy": look_policy if architecture == "active_search" else None,
         "confidence_threshold": threshold,
         "overall": _summary(rows),
         "by_condition_and_set_size": {
@@ -308,20 +309,32 @@ def evaluate_model(data_dir, checkpoint_path, output_dir, canvas_size=128):
             }
             for budget in range(1, max_steps + 1)
         }
-        summary["interpretation"] = (
-            "Free stopping uses the first presence score in the recorded look "
-            "sequence that crosses the shared confidence threshold. Look-budget "
-            "accuracies reuse that same sequence: budget k is the yes/no answer "
-            "after exactly k looks on the same boards. Misses among decided "
-            "target-present trials split into never looked at the target versus "
-            "looked at the target but answered absent. Target coordinates are "
-            "evaluation-only and never enter the model."
-        )
+        if look_policy == "random":
+            summary["interpretation"] = (
+                "Random search without replacement bypasses the learned location "
+                "policy: each trial gets a fresh permutation of distinct cells. "
+                "Free stopping and look-budget metrics otherwise match the learned "
+                "active-search evaluation. Use this as a baseline for whether a "
+                "learned policy can find the target in fewer looks at comparable "
+                "accuracy."
+            )
+            plot_title = "Random-search looks without replacement"
+        else:
+            summary["interpretation"] = (
+                "Free stopping uses the first presence score in the recorded look "
+                "sequence that crosses the shared confidence threshold. Look-budget "
+                "accuracies reuse that same sequence: budget k is the yes/no answer "
+                "after exactly k looks on the same boards. Misses among decided "
+                "target-present trials split into never looked at the target versus "
+                "looked at the target but answered absent. Target coordinates are "
+                "evaluation-only and never enter the model."
+            )
+            plot_title = "Active-search looks (not reaction time)"
         _plot_decision_steps(
             rows,
             output_dir / "decision_steps.png",
             "Mean looks to decision (timeouts excluded)",
-            "Active-search looks (not reaction time)",
+            plot_title,
         )
         _plot_budget_accuracy(rows, output_dir / "look_budget_accuracy.png", max_steps)
     else:

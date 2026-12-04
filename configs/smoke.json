@@ -15,6 +15,7 @@
     "epochs": 1,
     "batch_size": 8,
     "learning_rate": 0.001,
-    "minimum_validation_accuracy": 0.5
+    "minimum_validation_accuracy": 0.5,
+    "early_stopping_patience": 30
   }
 }

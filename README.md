@@ -7,9 +7,12 @@ yes/no target-present task are shared across two model families:
 - **`recurrent` (baseline):** a step is one shared-weight GRU update over the
   same pooled image embedding.
 - **`active_search`:** a step is one discrete look at a cell on the fixed 4×4
-  placement grid. The model starts from a coarse whole-board encoding, chooses a
-  cell for a close-up, updates its presence guess, and may look again. Revisiting
-  cells is allowed.
+  placement grid. The model starts from a downsampled whole-board preview
+  (`preview_size`, default 16) that makes local shape hard to resolve, chooses a
+  cell for a sharp close-up, updates its presence guess, and may look again.
+  Training uses the yes/no presence loss plus an optional look-policy entropy
+  bonus (`location_entropy_coef`) so the model tries different cells; there is
+  still no bonus for look count. Revisiting cells is allowed.
 
 These steps are not human reaction times: this project does not measure
 wall-clock latency or convert steps to milliseconds.
@@ -27,10 +30,15 @@ wall-clock latency or convert steps to milliseconds.
   item-level ground truth. These are for training/evaluation bookkeeping only:
   the model's `forward` method receives image pixels, never labels, filenames,
   coordinates, condition, or set-size metadata.
-- Selects one confidence threshold on validation data. The lowest threshold
-  meeting the configured validation decision-accuracy target is frozen for all
-  test conditions. If no threshold meets the target, it uses the one with the
-  best validation decision accuracy (then coverage).
+- Trains for up to 100 epochs by default (~1000 optimizer updates at batch size
+  32). After every epoch it logs validation loss and accuracy at each
+  step/look budget for conjunction and feature boards, keeps the checkpoint
+  with the best mean conjunction look-budget accuracy, and stops early if that
+  metric does not improve for 30 epochs.
+- Selects one confidence threshold on the best validation checkpoint. The lowest
+  threshold meeting the configured validation decision-accuracy target is frozen
+  for all test conditions. If no threshold meets the target, it uses the one
+  with the best validation decision accuracy (then coverage).
 - Writes trial-level test results, a step/look plot, and accuracy/miss/false-alarm/
   timeout summaries. Timeouts have blank decision and step fields and are not
   plotted as decisions at the cap. The separate forced-choice accuracy uses the
@@ -46,6 +54,24 @@ logs include total looks, unique cells, the look sequence, presence scores, the
 step of the first target-cell look, and a miss split into **never looked at the
 target** versus **looked at the target but answered absent**. Target coordinates
 are used only for those evaluation metrics.
+
+When a learned look policy collapses, two controls isolate the failure:
+
+1. `diagnose-crops` — can the crop pathway separate blue circles, blue squares,
+   and orange circles?
+2. `diagnose-evidence` — bypass the policy, feed a random tour of distinct cells,
+   and check whether presence rises at the target look and stays high afterward.
+
+If crop features separate objects but board presence barely moves, set the
+location policy aside and fix evidence use:
+
+1. Train a crop head on per-cell blue-circle labels (`train-crop-detector`),
+   with positive class weighting so rare blue-circle cells are not ignored.
+2. Evaluate a **max-evidence** baseline that tours all 16 cells randomly and
+   remembers the strongest target score (`evaluate-max-evidence`). Present can
+   fire early; absent only after a full tour.
+3. Compare that baseline with the GRU on identical tours (`compare-evidence`).
+   Only then put a learned location policy back in against random search.
 
 The committed example image is
 [`assets/sample_stimulus_grid.png`](assets/sample_stimulus_grid.png). It shows
@@ -89,6 +115,37 @@ python -m vizi train --config configs/active_search.json --data data \
   --output outputs/active_search
 python -m vizi evaluate --config configs/active_search.json --data data \
   --checkpoint outputs/active_search/model.pt --output outputs/active_search/test
+```
+
+Controls and random-search baseline (use any trained active_search checkpoint):
+
+```sh
+python -m vizi diagnose-crops --config configs/active_search.json \
+  --checkpoint outputs/active_search_explore/model.pt \
+  --output outputs/active_search_explore/controls
+python -m vizi diagnose-evidence --config configs/active_search.json \
+  --checkpoint outputs/active_search_explore/model.pt --data data \
+  --output outputs/active_search_explore/controls
+python -m vizi evaluate --config configs/active_search.json --data data \
+  --checkpoint outputs/active_search_explore/model.pt \
+  --look-policy random --output outputs/active_search_explore/random_test
+```
+
+Crop-level evidence path (immediate milestone):
+
+```sh
+python -m vizi train-crop-detector --config configs/crop_detector.json --data data \
+  --output outputs/crop_detector
+python -m vizi evaluate-crop-detector --config configs/crop_detector.json --data data \
+  --checkpoint outputs/crop_detector/crop_detector.pt \
+  --output outputs/crop_detector/test
+python -m vizi evaluate-max-evidence --config configs/crop_detector.json --data data \
+  --crop-checkpoint outputs/crop_detector/crop_detector.pt \
+  --output outputs/crop_detector/max_evidence
+python -m vizi compare-evidence --config configs/crop_detector.json --data data \
+  --crop-checkpoint outputs/crop_detector/crop_detector.pt \
+  --active-checkpoint outputs/active_search_explore/model.pt \
+  --output outputs/crop_detector/compare
 ```
 
 `test_trials.csv` has one row per held-out trial. For active search it also

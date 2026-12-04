@@ -11,12 +11,15 @@
     "hidden_size": 64,
     "max_steps": 12,
     "grid_size": 4,
-    "gumbel_temperature": 1.0
+    "gumbel_temperature": 2.0,
+    "preview_size": 16
   },
   "training": {
-    "epochs": 20,
+    "epochs": 100,
     "batch_size": 32,
     "learning_rate": 0.001,
-    "minimum_validation_accuracy": 0.75
+    "minimum_validation_accuracy": 0.75,
+    "early_stopping_patience": 30,
+    "location_entropy_coef": 0.05
   }
 }
