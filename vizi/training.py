@@ -1,4 +1,4 @@
-"""Training and validation for the recurrent visual-search model."""
+"""Training and validation for recurrent and active-search models."""
 
 import json
 import random
@@ -9,8 +9,17 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from .data import ManifestDataset
-from .model import RecurrentVisualSearch
+from .model import build_model
 from .stopping import choose_validation_threshold
+
+
+def _presence_probabilities(model, pixels):
+    outputs = model(pixels)
+    if isinstance(outputs, tuple):
+        logits, _ = outputs
+    else:
+        logits = outputs
+    return torch.sigmoid(logits)
 
 
 def train_model(config, data_dir, output_dir):
@@ -20,10 +29,8 @@ def train_model(config, data_dir, output_dir):
 
     model_config = config["model"]
     training_config = config["training"]
-    model = RecurrentVisualSearch(
-        hidden_size=model_config["hidden_size"],
-        max_steps=model_config["max_steps"],
-    )
+    architecture = model_config.get("architecture", "recurrent")
+    model = build_model(model_config)
     train_data = ManifestDataset(Path(data_dir) / "train" / "manifest.csv")
     validation_data = ManifestDataset(
         Path(data_dir) / "validation" / "manifest.csv"
@@ -48,7 +55,8 @@ def train_model(config, data_dir, output_dir):
         seen = 0
         for pixels, labels in loader:
             optimizer.zero_grad(set_to_none=True)
-            step_logits = model(pixels)
+            outputs = model(pixels)
+            step_logits = outputs[0] if isinstance(outputs, tuple) else outputs
             targets = labels[:, None].expand_as(step_logits)
             loss = loss_function(step_logits, targets)
             loss.backward()
@@ -65,7 +73,7 @@ def train_model(config, data_dir, output_dir):
         for pixels, label in DataLoader(
             validation_data, batch_size=training_config["batch_size"], shuffle=False
         ):
-            probabilities = torch.sigmoid(model(pixels))
+            probabilities = _presence_probabilities(model, pixels)
             probability_rows.extend(probabilities.tolist())
             labels.extend(int(value) for value in label.tolist())
 
@@ -77,17 +85,20 @@ def train_model(config, data_dir, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = output_dir / "model.pt"
-    torch.save(
-        {
-            "state_dict": model.state_dict(),
-            "hidden_size": model_config["hidden_size"],
-            "max_steps": model_config["max_steps"],
-            "threshold": threshold,
-            "training_seed": config["seeds"]["train"],
-        },
-        checkpoint_path,
-    )
+    checkpoint = {
+        "architecture": architecture,
+        "state_dict": model.state_dict(),
+        "hidden_size": model_config["hidden_size"],
+        "max_steps": model_config["max_steps"],
+        "threshold": threshold,
+        "training_seed": config["seeds"]["train"],
+    }
+    if architecture == "active_search":
+        checkpoint["grid_size"] = model_config.get("grid_size", 4)
+        checkpoint["gumbel_temperature"] = model_config.get("gumbel_temperature", 1.0)
+    torch.save(checkpoint, checkpoint_path)
     summary = {
+        "architecture": architecture,
         "epochs": training_config["epochs"],
         "training_trials": len(train_data),
         "validation_trials": len(validation_data),

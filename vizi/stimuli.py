@@ -38,6 +38,16 @@ def _grid_centers(canvas_size):
     ]
 
 
+def grid_cell_index(x, y, canvas_size=128, grid_size=GRID_SIZE):
+    """Map a canvas coordinate to a flat 4×4 cell index (row-major)."""
+    if x is None or y is None:
+        return None
+    cell_size = canvas_size / grid_size
+    column = min(grid_size - 1, max(0, int(x // cell_size)))
+    row = min(grid_size - 1, max(0, int(y // cell_size)))
+    return row * grid_size + column
+
+
 def make_trial(condition, set_size, target_present, rng, canvas_size=128):
     """Return one rendered trial and its complete ground-truth record."""
     if condition not in CONDITIONS:

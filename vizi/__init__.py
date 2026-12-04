@@ -1,1 +1,1 @@
-"""Tools for a small recurrent visual-search experiment."""
+"""Tools for recurrent and active-search visual-search experiments."""

@@ -9,6 +9,9 @@ from .stimuli import generate_dataset, save_sample_grid
 from .training import train_model
 
 
+ARCHITECTURES = ("recurrent", "active_search")
+
+
 def _read_config(path):
     with Path(path).open(encoding="utf-8") as file:
         config = json.load(file)
@@ -20,8 +23,26 @@ def _read_config(path):
         raise ValueError("seeds must define train, validation, and test")
     if len(set(config["seeds"].values())) != 3:
         raise ValueError("Train, validation, and test seeds must be distinct")
-    if config["model"]["max_steps"] < 1:
+    model = config["model"]
+    architecture = model.get("architecture", "recurrent")
+    if architecture not in ARCHITECTURES:
+        raise ValueError(f"model.architecture must be one of {ARCHITECTURES}")
+    model["architecture"] = architecture
+    if model["max_steps"] < 1:
         raise ValueError("model.max_steps must be positive")
+    if model["hidden_size"] < 1:
+        raise ValueError("model.hidden_size must be positive")
+    if architecture == "active_search":
+        grid_size = model.get("grid_size", 4)
+        if grid_size < 1:
+            raise ValueError("model.grid_size must be positive")
+        if config["canvas_size"] % grid_size:
+            raise ValueError("canvas_size must divide evenly into model.grid_size")
+        temperature = model.get("gumbel_temperature", 1.0)
+        if temperature <= 0:
+            raise ValueError("model.gumbel_temperature must be positive")
+        model["grid_size"] = grid_size
+        model["gumbel_temperature"] = temperature
     if config["training"]["epochs"] < 1 or config["training"]["batch_size"] < 1:
         raise ValueError("training.epochs and training.batch_size must be positive")
     return config
@@ -34,14 +55,20 @@ def _generate(config, output):
         trials_per_cell=config["trials_per_cell"],
         canvas_size=config["canvas_size"],
     )
-    save_sample_grid(Path(output) / "sample_stimulus_grid.png", canvas_size=config["canvas_size"])
+    save_sample_grid(
+        Path(output) / "sample_stimulus_grid.png",
+        canvas_size=config["canvas_size"],
+    )
     for split, manifest in manifests.items():
         print(f"{split} manifest: {manifest}")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate, train, and evaluate a recurrent visual-search model."
+        description=(
+            "Generate, train, and evaluate recurrent or active-search "
+            "visual-search models."
+        )
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in ("generate", "train", "evaluate", "smoke"):
@@ -61,14 +88,24 @@ def main():
     elif args.command == "train":
         train_model(config, args.data, args.output)
     elif args.command == "evaluate":
-        evaluate_model(args.data, args.checkpoint, args.output)
+        evaluate_model(
+            args.data,
+            args.checkpoint,
+            args.output,
+            canvas_size=config["canvas_size"],
+        )
     else:
         smoke_root = Path(args.output)
         data_dir = Path(args.data)
         _generate(config, data_dir)
         checkpoint = args.checkpoint or smoke_root / "model.pt"
         train_model(config, data_dir, smoke_root)
-        evaluate_model(data_dir, checkpoint, smoke_root / "test")
+        evaluate_model(
+            data_dir,
+            checkpoint,
+            smoke_root / "test",
+            canvas_size=config["canvas_size"],
+        )
 
 
 if __name__ == "__main__":

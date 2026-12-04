@@ -1,0 +1,22 @@
+{
+  "canvas_size": 128,
+  "trials_per_cell": 2,
+  "seeds": {
+    "train": 1101,
+    "validation": 2202,
+    "test": 3303
+  },
+  "model": {
+    "architecture": "active_search",
+    "hidden_size": 16,
+    "max_steps": 2,
+    "grid_size": 4,
+    "gumbel_temperature": 1.0
+  },
+  "training": {
+    "epochs": 1,
+    "batch_size": 8,
+    "learning_rate": 0.001,
+    "minimum_validation_accuracy": 0.5
+  }
+}

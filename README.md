@@ -1,9 +1,17 @@
-# Recurrent visual-search experiment
+# Recurrent and active-search visual-search experiment
 
-This small, CPU-runnable PyTorch project asks whether a recurrent vision model
-uses more decision steps as the display gets larger in conjunction search than
-in feature search. A step is one update through the same shared-weight recurrent
-block. These steps are not human reaction times: this project does not measure
+This small, CPU-runnable PyTorch project asks whether decision effort grows with
+set size more for conjunction search than for feature search. Boards and the
+yes/no target-present task are shared across two model families:
+
+- **`recurrent` (baseline):** a step is one shared-weight GRU update over the
+  same pooled image embedding.
+- **`active_search`:** a step is one discrete look at a cell on the fixed 4×4
+  placement grid. The model starts from a coarse whole-board encoding, chooses a
+  cell for a close-up, updates its presence guess, and may look again. Revisiting
+  cells is allowed.
+
+These steps are not human reaction times: this project does not measure
 wall-clock latency or convert steps to milliseconds.
 
 ## What it does
@@ -19,18 +27,25 @@ wall-clock latency or convert steps to milliseconds.
   item-level ground truth. These are for training/evaluation bookkeeping only:
   the model's `forward` method receives image pixels, never labels, filenames,
   coordinates, condition, or set-size metadata.
-- Encodes the whole image with a small CNN. A GRU cell with shared weights
-  updates its hidden state up to 12 times by default and predicts presence after
-  every update. Training supervises every step with the presence label; it does
-  not use desired step counts or a one-item-per-step rule.
 - Selects one confidence threshold on validation data. The lowest threshold
   meeting the configured validation decision-accuracy target is frozen for all
   test conditions. If no threshold meets the target, it uses the one with the
   best validation decision accuracy (then coverage).
-- Writes trial-level test results, a step plot, and accuracy/miss/false-alarm/
+- Writes trial-level test results, a step/look plot, and accuracy/miss/false-alarm/
   timeout summaries. Timeouts have blank decision and step fields and are not
   plotted as decisions at the cap. The separate forced-choice accuracy uses the
   final prediction for every trial, including timeouts.
+
+### Active-search extras
+
+Active search records one look sequence through budget \(K\) per trial, with a
+presence score after every look. Free stopping uses the first score that crosses
+the shared threshold. Look-budget evaluation reuses that same sequence: budget
+\(k\) is the yes/no answer after exactly \(k\) looks on the same boards. Trial
+logs include total looks, unique cells, the look sequence, presence scores, the
+step of the first target-cell look, and a miss split into **never looked at the
+target** versus **looked at the target but answered absent**. Target coordinates
+are used only for those evaluation metrics.
 
 The committed example image is
 [`assets/sample_stimulus_grid.png`](assets/sample_stimulus_grid.png). It shows
@@ -53,41 +68,55 @@ Run these commands from the repository root. Generation writes separate
 `train`, `validation`, and `test` directories and a sample grid under `data/`.
 The default configuration uses independent seeds 101, 202, and 303.
 
+Shared boards (generate once):
+
 ```sh
 python -m vizi generate --config configs/default.json --data data
+```
+
+Baseline recurrent model:
+
+```sh
 python -m vizi train --config configs/default.json --data data --output outputs/experiment
 python -m vizi evaluate --config configs/default.json --data data \
   --checkpoint outputs/experiment/model.pt --output outputs/experiment/test
 ```
 
-`outputs/experiment/test/test_trials.csv` has one row per held-out trial.
-`prediction` and `correctness` are blank for timeouts; the final-step
-forced-choice prediction and correctness are separate columns. The
+Active-search model on the same boards:
+
+```sh
+python -m vizi train --config configs/active_search.json --data data \
+  --output outputs/active_search
+python -m vizi evaluate --config configs/active_search.json --data data \
+  --checkpoint outputs/active_search/model.pt --output outputs/active_search/test
+```
+
+`test_trials.csv` has one row per held-out trial. For active search it also
+stores look sequences and per-look presence scores.
 `test_summary.json` reports decision accuracy, misses, false alarms, timeout
-rate, and forced-choice accuracy overall and by condition/set size.
-`decision_steps.png` plots mean decision steps by condition and set size, with
-target-present and target-absent trials separated. Only decided trials
-contribute to the plot; the summary exposes timeouts alongside it.
+rate, forced-choice accuracy, and—for active search—miss decomposition plus
+accuracy by look budget. `decision_steps.png` plots mean decision steps/looks
+by condition and set size. Active search also writes `look_budget_accuracy.png`.
 
 The default settings are an example experiment, not evidence that the expected
 effect will appear. Inspect the seed manifest, trial outputs, and timeout rates
-before interpreting the plot.
+before interpreting the plots.
 
 ## Smoke test (not experimental results)
 
-The tiny config uses two trials in each condition/set-size cell, one training
+The tiny configs use two trials in each condition/set-size cell, one training
 epoch, and a two-step cap. Run the end-to-end smoke test separately from the
 default experiment:
 
 ```sh
 python -m vizi smoke --config configs/smoke.json \
   --data outputs/smoke/data --output outputs/smoke
+python -m vizi smoke --config configs/active_search_smoke.json \
+  --data outputs/active_search_smoke/data --output outputs/active_search_smoke
 ```
 
-This generates all three seeded splits, trains once, selects a validation
-threshold, evaluates the smoke test split, and writes the same CSV, JSON, and
-plot artifacts under `outputs/smoke/`. Smoke-test scores are only a wiring
-check; they are not actual experimental results.
+Smoke-test scores are only a wiring check; they are not actual experimental
+results.
 
 Run the focused unit tests with:
 
